@@ -1,0 +1,422 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>GTA 2D Mobile+ (Single File)</title>
+  <meta name="theme-color" content="#151515">
+  <style>
+    *{box-sizing:border-box}html,body{margin:0;height:100%;background:#151515;color:#eee;font-family:system-ui,Segoe UI,Arial}
+    #ui{position:fixed;top:env(safe-area-inset-top,8px);left:8px;right:8px;z-index:10}
+    .topbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:rgba(0,0,0,.35);backdrop-filter:blur(6px);border:1px solid #ffffff14;border-radius:10px;padding:8px 10px}
+    .topbar button{background:#2a2a2a;border:1px solid #3a3a3a;color:#eee;border-radius:8px;padding:6px 10px}
+    .hidden{display:none}
+    #game{display:block;width:100vw;height:100vh;touch-action:none}
+    #minimap{position:fixed;bottom:12px;left:12px;background:#0006;border:1px solid #333;border-radius:6px;z-index:9}
+    #controls{position:fixed;bottom:max(10px, env(safe-area-inset-bottom));left:0;right:0;display:flex;justify-content:space-between;align-items:flex-end;padding:10px;gap:10px;z-index:11;pointer-events:none}
+    #joystick{position:relative;width:140px;height:140px;border-radius:50%;background:#00000040;border:1px solid #ffffff1a;pointer-events:auto;touch-action:none}
+    #stick{position:absolute;left:50%;top:50%;width:70px;height:70px;margin-left:-35px;margin-top:-35px;border-radius:50%;background:#ffffff28;border:1px solid #ffffff2a}
+    #buttons{display:flex;flex-direction:column;gap:8px;pointer-events:auto}
+    #buttons button{min-width:150px;padding:10px 12px;border-radius:10px;border:1px solid #3a3a3a;background:#2a2a2a;color:#eee}
+    #buttons .accent{border-color:#5aa7ff;background:#2a3a5a}
+    @media (min-width: 900px){
+      #controls{max-width:1024px;margin:0 auto;left:50%;transform:translateX(-50%)}
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div class="topbar">
+      <div><b>מצב:</b> <span id="mode">הליכה</span></div>
+      <div><b>מבוקש:</b> <span id="wanted">0</span> ⭐</div>
+      <div><b>מהירות:</b> <span id="speed">0</span></div>
+      <div><b>FPS:</b> <span id="fps">0</span></div>
+      <button id="btnMini">מפה</button>
+    </div>
+  </div>
+
+  <canvas id="game"></canvas>
+  <canvas id="minimap" width="200" height="200" class="hidden"></canvas>
+
+  <!-- Mobile controls -->
+  <div id="controls">
+    <div id="joystick">
+      <div id="stick"></div>
+    </div>
+    <div id="buttons">
+      <button id="btnBoost">ריצה/דְרִיפְט</button>
+      <button id="btnBrake">בלימה</button>
+      <button id="btnInteract">כניסה/יציאה</button>
+      <button id="btnReset">איפוס</button>
+      <button id="btnFire" class="accent">ירי</button>
+      <button id="btnCycle">החלף נשק</button>
+    </div>
+  </div>
+
+  <script>
+// === GTA 2D Mobile+ SINGLE-FILE (weapons + motorcycles) ===
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d', { alpha: false });
+const DPR = Math.max(1, Math.min(2, window.devicePixelRatio||1));
+
+function resize(){
+  const w = Math.floor(window.innerWidth);
+  const h = Math.floor(window.innerHeight);
+  canvas.style.width = w+'px';
+  canvas.style.height = h+'px';
+  canvas.width = Math.floor(w*DPR);
+  canvas.height = Math.floor(h*DPR);
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+window.addEventListener('resize', resize); resize();
+
+const mini = document.getElementById('minimap');
+const mctx = mini.getContext('2d');
+
+const ui = {
+  mode: document.getElementById('mode'),
+  wanted: document.getElementById('wanted'),
+  speed: document.getElementById('speed'),
+  fps: document.getElementById('fps'),
+};
+
+// Helpers
+const clamp = (v,min,max)=>Math.max(min,Math.min(max,v));
+const rand = (a,b)=>Math.random()*(b-a)+a;
+
+// Map
+const MAP_W=80, MAP_H=80, TILE=32;
+const map = new Array(MAP_W*MAP_H).fill(0);
+(function genCity(){
+  for(let y=0;y<MAP_H;y++){
+    for(let x=0;x<MAP_W;x++){
+      let v=0;
+      if (x%8===0 || y%8===0) v=0;
+      else if (x%8===1 || y%8===1) v=0;
+      else v=Math.random()<0.75?1:2;
+      map[y*MAP_W+x]=v;
+    }
+  }
+  for(let y=37;y<43;y++) for(let x=37;x<43;x++) map[y*MAP_W+x]=2;
+})();
+function tileAt(x,y){ if (x<0||y<0||x>=MAP_W||y>=MAP_H) return 1; return map[y*MAP_W+x]; }
+function rectCollidesSolid(x,y,w,h){
+  const pts=[[x,y],[x+w,y],[x,y+h],[x+w,y+h]];
+  for(const [px,py] of pts){
+    const tx=Math.floor(px/TILE), ty=Math.floor(py/TILE);
+    if (tileAt(tx,ty)===1) return true;
+  }
+  return false;
+}
+
+// Base entity
+class Entity{ constructor(x,y,w,h,c){this.x=x;this.y=y;this.w=w;this.h=h;this.color=c||'#fff';}
+  draw(ctx,cam){ ctx.fillStyle=this.color; ctx.fillRect(Math.floor(this.x-cam.x), Math.floor(this.y-cam.y), this.w, this.h); } }
+
+// Peds
+class Ped extends Entity{
+  constructor(x,y){ super(x,y,16,20,'#ffd36b'); this.timer=0; this.speed=0.9; this.dir={x:0,y:0}; this.dead=false; }
+  update(dt){ if(this.dead) return;
+    this.timer-=dt; if(this.timer<=0){ this.timer=Math.random()*2+1; const a=Math.random()*Math.PI*2; this.dir.x=Math.cos(a); this.dir.y=Math.sin(a);} 
+    const nx=this.x+this.dir.x*this.speed*dt*60, ny=this.y+this.dir.y*this.speed*dt*60;
+    if(!rectCollidesSolid(nx,this.y,this.w,this.h)) this.x=nx;
+    if(!rectCollidesSolid(this.x,ny,this.w,this.h)) this.y=ny;
+  }
+}
+
+// Vehicles
+class Car extends Entity{
+  constructor(x,y,c='#68a'){ super(x,y,32,18,c); this.angle=0; this.speed=0; this.maxSpeed=4; this.accel=0.12; this.brake=0.2; this.turnRate=0.045; this.friction=0.04; this.isPolice=false; }
+  update(dt,input){ if(input.forward) this.speed+=this.accel*(input.boost?1.4:1);
+    if(input.back) this.speed-=this.accel*0.8;
+    if(input.left) this.angle-=this.turnRate*(this.speed!==0?(this.speed<0?-1:1):1);
+    if(input.right) this.angle+=this.turnRate*(this.speed!==0?(this.speed<0?-1:1):1);
+    if(input.brake) this.speed-=this.brake;
+    this.speed=Math.max(-this.maxSpeed*0.6, Math.min(this.speed, this.maxSpeed*(input.boost?1.15:1)));
+    this.speed*= (1-this.friction);
+    const drift = input.boost?1.1:1;
+    const nx=this.x+Math.cos(this.angle)*this.speed*drift*dt*60;
+    const ny=this.y+Math.sin(this.angle)*this.speed*drift*dt*60;
+    if(!rectCollidesSolid(nx,this.y,this.w,this.h)) this.x=nx; else this.speed*=-0.3;
+    if(!rectCollidesSolid(this.x,ny,this.w,this.h)) this.y=ny; else this.speed*=-0.3;
+  }
+  draw(ctx,cam){ ctx.save(); ctx.translate(Math.floor(this.x-cam.x+this.w/2), Math.floor(this.y-cam.y+this.h/2)); ctx.rotate(this.angle);
+    ctx.fillStyle=this.color; ctx.fillRect(-this.w/2,-this.h/2,this.w,this.h); ctx.fillStyle='#223a'; ctx.fillRect(-this.w/2+2,-this.h/2+2,this.w-4,this.h/2-3); 
+    if(this.isPolice){ ctx.fillStyle='#f33'; ctx.fillRect(-6,-this.h/2-2,6,3); ctx.fillStyle='#39f'; ctx.fillRect(0,-this.h/2-2,6,3);} ctx.restore();
+  }
+}
+class Bike extends Entity{
+  constructor(x,y,c='#9ad'){ super(x,y,26,12,c); this.angle=0; this.speed=0; this.maxSpeed=5.2; this.accel=0.14; this.brake=0.18; this.turnRate=0.06; this.friction=0.035; }
+  update(dt,input){
+    if(input.forward) this.speed+=this.accel*(input.boost?1.35:1);
+    if(input.back) this.speed-=this.accel*0.7;
+    if(input.left) this.angle-=this.turnRate*(this.speed!==0?(this.speed<0?-1:1):1);
+    if(input.right) this.angle+=this.turnRate*(this.speed!==0?(this.speed<0?-1:1):1);
+    if(input.brake) this.speed-=this.brake;
+    this.speed=clamp(this.speed, -this.maxSpeed*0.4, this.maxSpeed*(input.boost?1.12:1));
+    this.speed*= (1-this.friction);
+    const nx=this.x+Math.cos(this.angle)*this.speed*dt*60;
+    const ny=this.y+Math.sin(this.angle)*this.speed*dt*60;
+    if(!rectCollidesSolid(nx,this.y,this.w,this.h)) this.x=nx; else this.speed*=-0.25;
+    if(!rectCollidesSolid(this.x,ny,this.w,this.h)) this.y=ny; else this.speed*=-0.25;
+  }
+  draw(ctx,cam){ ctx.save(); ctx.translate(Math.floor(this.x-cam.x+this.w/2), Math.floor(this.y-cam.y+this.h/2)); ctx.rotate(this.angle);
+    ctx.fillStyle=this.color; ctx.fillRect(-this.w/2,-this.h/2,this.w,this.h);
+    ctx.fillStyle='#1118'; ctx.fillRect(-4,-this.h/2-3,8,3);
+    ctx.restore();
+  }
+}
+
+// Player + weapons
+const Weapons = [
+  {name:'拳 (אגרוף)', type:'melee', dmg:1, range:18, cooldown:350},
+  {name:'Pistol', type:'gun', dmg:1, speed:9, cooldown:200},
+  {name:'SMG', type:'gun', dmg:1, speed:12, cooldown:90}
+];
+class Player extends Entity{
+  constructor(x,y){ super(x,y,16,20,'#7af'); this.speedWalk=1.9; this.inVehicle=null; this.weaponIndex=1; this.lastShot=0; }
+  update(dt,input){
+    if(this.inVehicle){
+      this.inVehicle.update(dt,input);
+      this.x=this.inVehicle.x+this.inVehicle.w/2-this.w/2;
+      this.y=this.inVehicle.y+this.inVehicle.h/2-this.h/2;
+      return;
+    }
+    let sx=0,sy=0; if(input.forward) sy-=1; if(input.back) sy+=1; if(input.left) sx-=1; if(input.right) sx+=1;
+    if(sx||sy){ const len=Math.hypot(sx,sy)||1; sx/=len; sy/=len; const sp=this.speedWalk*(input.boost?1.5:1);
+      const nx=this.x+sx*sp*dt*60, ny=this.y+sy*sp*dt*60;
+      if(!rectCollidesSolid(nx,this.y,this.w,this.h)) this.x=nx;
+      if(!rectCollidesSolid(this.x,ny,this.w,this.h)) this.y=ny;
+    }
+  }
+  tryEnterVehicle(list){
+    if(this.inVehicle){ this.inVehicle=null; return true; }
+    let best=null, bestD=1e9;
+    for(const v of list){
+      const dx=(v.x+v.w/2)-(this.x+this.w/2); const dy=(v.y+v.h/2)-(this.y+this.h/2);
+      const d2=dx*dx+dy*dy; if(d2<bestD && d2<38*38){ best=v; bestD=d2; }
+    }
+    if(best){ this.inVehicle=best; return true; }
+    return false;
+  }
+  fire(targetDir){
+    const now = performance.now();
+    const w = Weapons[this.weaponIndex];
+    if (now - this.lastShot < w.cooldown) return;
+    this.lastShot = now;
+    if (w.type==='gun'){
+      const ang = Math.atan2(targetDir.y, targetDir.x || 0.0001);
+      bullets.push(new Bullet(this.x+this.w/2, this.y+this.h/2, ang, w.speed, w.dmg));
+      addWanted(1);
+    } else {
+      for (const p of peds){
+        if (p.dead) continue;
+        const dx=(p.x - this.x), dy=(p.y - this.y);
+        if (dx*dx+dy*dy < w.range*w.range){ p.dead=true; addWanted(1); break; }
+      }
+    }
+  }
+  nextWeapon(){ this.weaponIndex = (this.weaponIndex+1)%Weapons.length; }
+}
+
+// Bullets
+class Bullet{
+  constructor(x,y,ang,speed,dmg){ this.x=x; this.y=y; this.ang=ang; this.speed=speed; this.dmg=dmg; this.life=1200; this.dead=false; }
+  update(dt){
+    const vx=Math.cos(this.ang)*this.speed*dt*60;
+    const vy=Math.sin(this.ang)*this.speed*dt*60;
+    const nx=this.x+vx, ny=this.y+vy;
+    if (rectCollidesSolid(nx, ny, 2, 2)){ this.dead=true; return; }
+    this.x=nx; this.y=ny; this.life-=dt*1000; if(this.life<=0) this.dead=true;
+    for(const p of peds){
+      if(p.dead) continue;
+      if (this.x>p.x && this.x<p.x+p.w && this.y>p.y && this.y<p.y+p.h){
+        p.dead=true; this.dead=true; addWanted(1); break;
+      }
+    }
+  }
+  draw(ctx,cam){ ctx.fillStyle='#fffa'; ctx.fillRect(Math.floor(this.x-cam.x), Math.floor(this.y-cam.y), 2,2); }
+}
+
+// Input (keyboard + touch)
+const keys={};
+window.addEventListener('keydown', e=>{ keys[e.key.toLowerCase()]=true; if(e.key==='m'||e.key==='M') toggleMinimap(); if(e.key==='f'||e.key==='F') triggerFire(); if(e.key==='q'||e.key==='Q') cycleWeapon(); });
+window.addEventListener('keyup', e=>{ keys[e.key.toLowerCase()]=false; });
+
+const touchInput = {forward:false, back:false, left:false, right:false, brake:false, boost:false, interact:false, reset:false, fire:false};
+const joy = document.getElementById('joystick');
+const stick = document.getElementById('stick');
+let joyActive=false, joyCX=0,joyCY=0;
+function joyPoint(evt){ const r=joy.getBoundingClientRect(); const t = (evt.touches?evt.touches[0]:evt); return { x:t.clientX-r.left, y:t.clientY-r.top, r }; }
+function joyStart(evt){ evt.preventDefault(); joyActive=true; const p=joyPoint(evt); joyCX=p.x; joyCY=p.y; moveStick(p.x,p.y); updateJoyDir(0,0); }
+function joyMove(evt){ if(!joyActive) return; const p=joyPoint(evt); const dx=p.x-joyCX, dy=p.y-joyCY; const max=60; const len=Math.hypot(dx,dy); const k = len>max? max/len : 1; const sx=joyCX+dx*k, sy=joyCY+dy*k; moveStick(sx,sy); updateJoyDir(dx,dy); }
+function joyEnd(evt){ joyActive=false; moveStick(joy.clientWidth/2, joy.clientHeight/2); updateJoyDir(0,0); }
+function moveStick(x,y){ stick.style.left=(x-35)+'px'; stick.style.top=(y-35)+'px'; }
+function updateJoyDir(dx,dy){ const dead=8; touchInput.forward = (-dy)>dead; touchInput.back = dy>dead; touchInput.left = (-dx)>dead; touchInput.right = dx>dead; }
+joy.addEventListener('touchstart', joyStart, {passive:false});
+joy.addEventListener('touchmove', joyMove, {passive:false});
+joy.addEventListener('touchend', joyEnd);
+joy.addEventListener('mousedown', joyStart);
+window.addEventListener('mousemove', e=>{ if(joyActive) joyMove(e); });
+window.addEventListener('mouseup', joyEnd);
+
+// Buttons
+document.getElementById('btnBoost').addEventListener('touchstart', ()=>touchInput.boost=true);
+document.getElementById('btnBoost').addEventListener('touchend', ()=>touchInput.boost=false);
+document.getElementById('btnBrake').addEventListener('touchstart', ()=>touchInput.brake=true);
+document.getElementById('btnBrake').addEventListener('touchend', ()=>touchInput.brake=false);
+document.getElementById('btnInteract').addEventListener('touchstart', ()=>{ touchInput.interact=true; setTimeout(()=>touchInput.interact=false, 120); });
+document.getElementById('btnReset').addEventListener('touchstart', ()=>{ touchInput.reset=true; setTimeout(()=>touchInput.reset=false, 120); });
+document.getElementById('btnFire').addEventListener('touchstart', ()=>{ triggerFire(); });
+document.getElementById('btnCycle').addEventListener('touchstart', ()=>{ cycleWeapon(); });
+
+function getInput(){
+  return {
+    forward: keys['w']||keys['arrowup']||touchInput.forward,
+    back:    keys['s']||keys['arrowdown']||touchInput.back,
+    left:    keys['a']||keys['arrowleft']||touchInput.left,
+    right:   keys['d']||keys['arrowright']||touchInput.right,
+    brake:   keys[' ']||touchInput.brake,
+    boost:   keys['shift']||touchInput.boost,
+    interact: keys['e']||touchInput.interact,
+    reset: keys['r']||touchInput.reset,
+  };
+}
+function triggerFire(){
+  const dir = {x: (touchInput.left?-1:0)+(touchInput.right?1:0), y: (touchInput.back?1:0)+(touchInput.forward?-1:0)};
+  const len = Math.hypot(dir.x,dir.y) || 1;
+  const aim = {x: dir.x/len, y: dir.y/len};
+  if(player.inVehicle){ return; }
+  player.fire(aim);
+}
+function cycleWeapon(){ player.nextWeapon(); }
+
+// World
+const player = new Player(MAP_W*TILE/2, MAP_H*TILE/2);
+const cars=[], bikes=[], peds=[], police=[], vehicles=[], bullets=[];
+
+function addVehicle(v){ vehicles.push(v); return v; }
+function spawnCivilCar(x,y){ const c=new Car(x,y,'#68a'); cars.push(c); return addVehicle(c); }
+function spawnBike(x,y){ const b=new Bike(x,y,'#9ad'); bikes.push(b); return addVehicle(b); }
+function spawnPolice(x,y){ const pc=new Car(x,y,'#bbb'); pc.maxSpeed=4.6; pc.accel=0.13; pc.isPolice=true; police.push(pc); cars.push(pc); return addVehicle(pc); }
+
+for(let i=0;i<35;i++){ const x=rand(20, MAP_W*TILE-40), y=rand(20, MAP_H*TILE-40); if(tileAt(Math.floor(x/TILE), Math.floor(y/TILE))!==1) peds.push(new Ped(x,y)); }
+for(let i=0;i<14;i++){ const x=rand(0, MAP_W*TILE-60), y=rand(0, MAP_H*TILE-60); if(tileAt(Math.floor(x/TILE),Math.floor(y/TILE))===0) spawnCivilCar(x,y); }
+for(let i=0;i<10;i++){ const x=rand(0, MAP_W*TILE-60), y=rand(0, MAP_H*TILE-60); if(tileAt(Math.floor(x/TILE),Math.floor(y/TILE))===0) spawnBike(x,y); }
+spawnBike(player.x+40, player.y);
+
+const cam={x:0,y:0};
+function updateCamera(){
+  const tx=(player.inVehicle?player.inVehicle.x:player.x) - canvas.width/DPR/2 + 16;
+  const ty=(player.inVehicle?player.inVehicle.y:player.y) - canvas.height/DPR/2 + 10;
+  cam.x += (tx - cam.x)*0.08; cam.y += (ty - cam.y)*0.08;
+  cam.x=Math.max(0, Math.min(cam.x, MAP_W*TILE - canvas.width/DPR));
+  cam.y=Math.max(0, Math.min(cam.y, MAP_H*TILE - canvas.height/DPR));
+}
+
+// Wanted & police
+let wanted=0, wantedTimer=0;
+function addWanted(v){ wanted=Math.max(0, Math.min(5, wanted+v)); wantedTimer=0; }
+function updatePolice(dt){
+  if(wanted>0){ wantedTimer+=dt; if(wantedTimer>6){ wanted-=1; wantedTimer=0; } }
+  if(wanted>=1 && police.length<wanted){
+    const side=Math.floor(Math.random()*4); let x=0,y=0;
+    if(side===0){ x=10; y=Math.random()*MAP_H*TILE; }
+    if(side===1){ x=MAP_W*TILE-40; y=Math.random()*MAP_H*TILE; }
+    if(side===2){ y=10; x=Math.random()*MAP_W*TILE; }
+    if(side===3){ y=MAP_H*TILE-40; x=Math.random()*MAP_W*TILE; }
+    spawnPolice(x,y);
+  }
+  for(const cop of police){
+    const target={x:player.x,y:player.y};
+    const ang=Math.atan2(target.y-cop.y, target.x-cop.x);
+    const diff=Math.atan2(Math.sin(ang-cop.angle), Math.cos(ang-cop.angle));
+    const input={forward:true,back:false,left:diff<0,right:diff>0,brake:false,boost:false};
+    cop.update(dt,input);
+    const dx=cop.x-player.x, dy=cop.y-player.y;
+    if(!player.inVehicle && (dx*dx+dy*dy)<28*28){
+      wanted=0; player.x=MAP_W*TILE/2; player.y=MAP_H*TILE/2; player.inVehicle=null; police.length=0;
+    }
+  }
+}
+
+function vehicleHitsPed(){
+  if(!player.inVehicle) return;
+  const veh=player.inVehicle;
+  for(const ped of peds){
+    if(ped.dead) continue;
+    const a={x:veh.x,y:veh.y,w:veh.w,h:veh.h};
+    const b={x:ped.x,y:ped.y,w:ped.w,h:ped.h};
+    if(a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y){ ped.dead=true; addWanted(1); }
+  }
+}
+
+function drawMap(){
+  const startX=Math.floor(cam.x/TILE), startY=Math.floor(cam.y/TILE);
+  const endX=Math.ceil((cam.x+canvas.width/DPR)/TILE), endY=Math.ceil((cam.y+canvas.height/DPR)/TILE);
+  for(let y=startY;y<endY;y++){
+    for(let x=startX;x<endX;x++){
+      const v=tileAt(x,y);
+      ctx.fillStyle = (v===1)?'#2a2a2a' : (v===2)?'#204a2a' : '#202226';
+      ctx.fillRect(x*TILE - cam.x, y*TILE - cam.y, TILE, TILE);
+      if(v===0 && (y%8===0 || x%8===0)){
+        ctx.fillStyle='#aaaaaa22';
+        ctx.fillRect(x*TILE - cam.x, y*TILE - cam.y + TILE/2 -1, TILE, 2);
+        ctx.fillRect(x*TILE - cam.x + TILE/2 -1, y*TILE - cam.y, 2, TILE);
+      }
+    }
+  }
+}
+function drawEntities(){
+  for(const ped of peds){ if(!ped.dead) ped.draw(ctx,cam); }
+  for(const v of vehicles){ v.draw(ctx,cam); }
+  if(!player.inVehicle) player.draw(ctx,cam);
+  for(const b of bullets){ b.draw(ctx,cam); }
+}
+
+// Loop
+let last=performance.now(), frames=0, fps=0, fpsTimer=0, interactLatch=false;
+function loop(t){
+  const dt=Math.min(0.033, (t-last)/1000); last=t;
+  frames++; fpsTimer+=dt; if(fpsTimer>=0.5){ fps=Math.round(frames*2); frames=0; fpsTimer=0; }
+  const input=getInput();
+  if(input.reset){ player.x=MAP_W*TILE/2; player.y=MAP_H*TILE/2; if(player.inVehicle){ player.inVehicle.x=player.x; player.inVehicle.y=player.y; } }
+  if(input.interact && !interactLatch){ interactLatch=true; player.tryEnterVehicle(vehicles); } else if(!input.interact){ interactLatch=false; }
+  player.update(dt,input);
+  for(const ped of peds) ped.update(dt);
+  for(const b of bullets) b.update(dt);
+  for(let i=bullets.length-1;i>=0;i--) if(bullets[i].dead) bullets.splice(i,1);
+  updatePolice(dt);
+  vehicleHitsPed();
+  updateCamera();
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  drawMap(); drawEntities();
+  ui.mode.textContent = player.inVehicle?'נהיגה/רכיבה':'הליכה';
+  ui.wanted.textContent = wanted;
+  ui.speed.textContent = player.inVehicle? Math.abs(player.inVehicle.speed).toFixed(2) : '0';
+  ui.fps.textContent = fps;
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// Minimap
+let miniOn=false;
+document.getElementById('btnMini').addEventListener('click', ()=>{ miniOn=!miniOn; mini.classList.toggle('hidden', !miniOn); if(miniOn) drawMinimap(); });
+function drawMinimap(){
+  if(!miniOn) return;
+  const scaleX = mini.width/(MAP_W*TILE);
+  const scaleY = mini.height/(MAP_H*TILE);
+  for(let y=0;y<MAP_H;y++){
+    for(let x=0;x<MAP_W;x++){
+      const v = map[y*MAP_W+x];
+      mctx.fillStyle = (v===1)?'#666' : (v===2)?'#2e6' : '#222';
+      mctx.fillRect(x*TILE*scaleX, y*TILE*scaleY, TILE*scaleX, TILE*scaleY);
+    }
+  }
+  mctx.fillStyle='#fff'; for(const v of vehicles) mctx.fillRect(v.x*scaleX, v.y*scaleY, 2,2);
+  mctx.fillStyle='#7af'; mctx.fillRect(player.x*scaleX, player.y*scaleY, 3,3);
+  setTimeout(drawMinimap, 250);
+}
+  </script>
+</body>
+</html>
